@@ -1,0 +1,65 @@
+{
+  "manifest_version": 3,
+  "name": "Tab Shelf",
+  "version": "1.4.0",
+  "description": "Store tabs on a shelf by date without repeats, keep the websites you care about, and carry your windows to another computer.",
+  "minimum_chrome_version": "120",
+  "incognito": "not_allowed",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Tab Shelf",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "bg.js",
+    "type": "module"
+  },
+  "options_page": "settings.html",
+  "permissions": [
+    "tabs",
+    "storage",
+    "unlimitedStorage",
+    "scripting",
+    "favicon",
+    "downloads",
+    "contextMenus",
+    "bookmarks",
+    "tabGroups",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      }
+    },
+    "open-shelf": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "Open the Shelf"
+    },
+    "store-tab": {
+      "suggested_key": {
+        "default": "Alt+Shift+D"
+      },
+      "description": "Store this tab"
+    }
+  },
+  "omnibox": {
+    "keyword": "ts"
+  }
+}
