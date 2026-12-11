@@ -1,7 +1,6 @@
 # Built download, made from extension/
 TabShelf-extension.zip
 # A separate wallpaper project that lives in this folder
-wallpaper/
 # Editor and system files
 .DS_Store
 Thumbs.db
