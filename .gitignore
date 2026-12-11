@@ -6,3 +6,4 @@ Thumbs.db
 desktop.ini
 .vscode/
 node_modules/
+tests/e2e/out/
