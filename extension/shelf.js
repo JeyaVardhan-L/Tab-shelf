@@ -1,26 +1,29 @@
 import { h, glyph, tile, send, toast, attempt, plural, dialog, confirmBox, menu, segmented, seek, endless, dayName, clock, shortDate, wordsOf, settle, pref, frame, enter, leave } from './lib/ui.js';
 import { palette } from './lib/palette.js';
-import { all, change, settings, announce, onChange, kvGet, kvSet } from './lib/db.js';
+import { all, change, settings, announce, onChange, kvGet } from './lib/db.js';
 import { isSavable, pageKey } from './lib/url.js';
-import { aiFile, csvFile, backupFile, readBackup, mergeShelf, parseAnswer, matchAnswer, download, dayOf } from './lib/files.js';
+import { aiFile, csvFile, parseAnswer, matchAnswer, download, dayOf } from './lib/files.js';
+import { backup, weekly } from './lib/backup.js';
 import { organise, sendable, PROVIDERS } from './lib/ai.js';
 
 let items = [];
-let kept = [];       // items plus what was put away
+let kept = [];       // everything kept, archived pages included
 let drawnOnce = false;
 let shown = [];      // everything that matches, in the order drawn
 let live = new Set(); // pages open in a tab right now
 const picked = new Set();
-let filter = 'all';  // all | fav | new | cat:<name>
+let filter = location.hash === '#archived' ? 'archived' : 'all';  // all | fav | new | archived | cat:<name>
+let foldCats = pref.get('foldCats', 'open') === 'shut';
 let groupBy = pref.get('groupBy', 'date');
 let view = pref.get('view', 'cards');
 let lastPick = null;
 
-const find = seek('Search your Shelf', settle(() => render()), () => shown[0] && attempt(open)([shown[0]]));
+const find = seek('Search your Shelf', settle(() => render()), () => { render(true); if (shown[0]) attempt(open)([shown[0]]); });
+find.input.value = new URLSearchParams(location.search).get('q') || '';
 const act = (name, icon, label, run) => h('button', { class: 'btn small', 'data-act': name, onclick: run }, glyph(icon), label);
 const { main, sub, extra, meter } = frame({
   page: 'shelf', title: 'Shelf', art: true,
-  acts: [act('organise', 'sort', 'Organise', () => organiseBox()), act('download', 'down', 'Download', () => fileBox(shown, 'what is showing')), act('undo', 'undo', 'Undo', () => attempt(undo)())],
+  acts: [act('organise', 'sort', 'Organise', () => organiseBox()), act('download', 'down', 'Export', () => fileBox(shown, 'what is showing')), act('undo', 'undo', 'Undo last store', () => attempt(undo)())],
   tools: [find.el,
     segmented('Group by', [['date', 'Date'], ['category', 'Category'], ['site', 'Site']], groupBy, (v) => { groupBy = v; pref.set('groupBy', v); render(); }),
     segmented('View', [['cards', 'Cards', 'cards'], ['list', 'List', 'list']], view, (v) => { view = v; pref.set('view', v); render(); })]
@@ -30,7 +33,7 @@ document.body.append(bar);
 
 async function load() {
   kept = await all('shelf');
-  items = kept.filter((i) => !i.buried);
+  items = kept;
   for (const i of items) i.find = [i.title, i.host, i.url, i.about, i.aiSummary, i.note, i.category, i.snippet].join(' ').toLowerCase();
   const alive = new Set(items.map((i) => i.key));
   for (const k of picked) if (!alive.has(k)) picked.delete(k);
@@ -51,25 +54,14 @@ function drawMeter(tabs) {
   const awake = tabs.filter((t) => !t.discarded && t.status !== 'unloaded').length;
   const web = tabs.filter((t) => isSavable(t.url || ''));
   const spare = web.length - new Set(web.map((t) => pageKey(t.url))).size;
-  const nap = tabs.filter((t) => /^https?:/i.test(t.url || '') && !t.active && !t.discarded && !t.audible && !t.pinned).length;
-  const now = [awake, tabs.length, spare, nap].join();
+  const now = [awake, tabs.length, spare].join();
   if (now === meterWas) return;
   meterWas = now;
   const bar = h('i');
   bar.style.width = Math.round((awake / Math.max(1, tabs.length)) * 100) + '%';
-  meter.replaceChildren(h('div', { class: 'meter' }, h('div', { class: 'meter-top' }, h('b', {}, String(awake)), h('span', {}, `of ${plural(tabs.length, 'tab')} awake`)), h('div', { class: 'meter-bar' }, bar),
-    nap ? h('button', { class: 'btn small', onclick: sleepBox }, `Sleep ${nap}`) : null,
-    spare ? h('button', { class: 'btn small', onclick: attempt(closeRepeats) }, `Close ${plural(spare, 'repeat')}`) : null));
-}
-const sleepBox = () => confirmBox('Put other tabs to sleep?', 'They stay in place and reload when you click them. Half-typed text on those pages may be lost.', 'Sleep', async () => {
-  const r = await send({ type: 'sleep' });
-  toast(`${plural(r.slept, 'tab')} asleep.`);
-  recheck();
-});
-async function closeRepeats() {
-  const r = await send({ type: 'closeRepeats' });
-  toast(`${plural(r.closed, 'repeat')} closed.`, r.closed ? { label: 'Undo', run: attempt(undo) } : undefined);
-  recheck();
+  meter.replaceChildren(h('div', { class: 'meter', title: 'Tabs that are loaded and using memory. The toolbar menu can close repeats and sleep the rest.' },
+    h('div', { class: 'meter-top' }, h('b', {}, String(awake)), h('span', {}, `of ${plural(tabs.length, 'tab')} awake`)), h('div', { class: 'meter-bar' }, bar),
+    spare ? h('span', { class: 'hint' }, `${plural(spare, 'tab')} open twice`) : null));
 }
 const drawLive = () => {
   for (const el of main.querySelectorAll('[data-key]')) {
@@ -91,31 +83,41 @@ async function undo() {
 
 // ---------- Drawing ----------
 
-const passes = (i) => filter === 'all' || (filter === 'fav' && i.fav) || (filter === 'new' && !i.lastOpened) || filter === 'cat:' + (i.category || '');
+const passes = (i) => filter === 'archived' ? !!i.buried : !i.buried && (filter === 'all' || (filter === 'fav' && i.fav) || (filter === 'new' && !i.lastOpened) || filter === 'cat:' + (i.category || ''));
+const onShelf = () => items.filter((i) => !i.buried);
 
 function drawSub() {
-  const now = items.filter((i) => live.has(i.key)).length;
+  const list = onShelf();
+  const now = list.filter((i) => live.has(i.key)).length;
   const today = dayOf(Date.now());
-  sub.textContent = items.length
-    ? [plural(items.length, 'page'), `${items.filter((i) => dayOf(i.lastSaved) === today).length} stored today`, now ? `${now} open now` : ''].filter(Boolean).join(' · ')
+  sub.textContent = filter === 'archived' ? 'Archived pages stay searchable here. Restore one to put it back on the Shelf.'
+    : list.length ? [plural(list.length, 'page'), `${list.filter((i) => dayOf(i.lastSaved) === today).length} stored today`, now ? `${now} open now` : ''].filter(Boolean).join(' · ')
     : 'Nothing stored yet';
 }
 
 function drawSide(found) {
   const names = new Map();
-  for (const i of found) names.set(i.category || '', (names.get(i.category || '') || 0) + 1);
+  const active = found.filter((i) => !i.buried);
+  for (const i of active) names.set(i.category || '', (names.get(i.category || '') || 0) + 1);
   const row = (v, g, label, n) => {
-    const b = h('button', { class: 'pickcat', 'aria-pressed': String(filter === v), onclick: () => { filter = v; scrollTo(0, 0); render(); } }, glyph(v.startsWith('cat:') ? 'tag' : g), h('span', { class: 'cut', title: label }, label), h('small', {}, n.toLocaleString()));
+    const b = h('button', { class: 'pickcat', 'aria-pressed': String(filter === v), onclick: () => pick(v) }, glyph(v.startsWith('cat:') ? 'tag' : g), h('span', { class: 'cut', title: label }, label), h('small', {}, n.toLocaleString()));
     if (v.startsWith('cat:')) { b.dataset.drop = '1'; dropOn(b, (list) => edit(list.map((i) => i.key), { category: v.slice(4) }), v === 'cat:' ? 'Category cleared' : `Moved to ${label}`); }
     if (v === 'fav') b.dataset.drop = '1';
     if (v === 'fav') dropOn(b, (list) => edit(list.map((i) => i.key), { fav: true }), 'Added to Favourites');
+    if (v === 'archived') { b.dataset.drop = '1'; dropOn(b, (list) => archive(list.filter((i) => !i.buried))); }
     return b;
   };
   const cats = [...names].filter(([k]) => k).sort((a, b) => b[1] - a[1]);
+  const branches = h('div', { class: 'branches' + (foldCats ? ' folded' : '') }, cats.map(([k, n]) => row('cat:' + k, 'tag', k, n)), names.get('') ? row('cat:', 'tag', 'Not sorted', names.get('')) : null);
+  const head = h('button', { class: 'branch-head', 'aria-expanded': String(!foldCats), onclick: () => {
+    foldCats = !foldCats; pref.set('foldCats', foldCats ? 'shut' : 'open');
+    head.setAttribute('aria-expanded', String(!foldCats)); branches.classList.toggle('folded', foldCats);
+  } }, glyph('chev'), 'Categories');
   extra.replaceChildren(
     h('div', { class: 'caption' }, 'Show'),
-    row('all', 'all', 'Everything', found.length), row('fav', 'star', 'Favourites', found.filter((i) => i.fav).length), row('new', 'eye', 'Not opened yet', found.filter((i) => !i.lastOpened).length),
-    ...(cats.length ? [h('div', { class: 'caption' }, 'Categories'), ...cats.map(([k, n]) => row('cat:' + k, 'tag', k, n)), ...(names.get('') ? [row('cat:', 'tag', 'Not sorted', names.get(''))] : [])] : []), newCat);
+    row('all', 'all', 'Everything', active.length), row('fav', 'star', 'Favourites', active.filter((i) => i.fav).length), row('new', 'eye', 'Not opened yet', active.filter((i) => !i.lastOpened).length),
+    row('archived', 'archive', 'Archived', found.length - active.length),
+    ...(cats.length ? [head, branches] : []), newCat);
 }
 
 // Drag cards onto the sidebar, or onto Chrome's tab strip to open them.
@@ -182,6 +184,7 @@ function render(stay) {
   const words = wordsOf(find.input.value);
   const found = items.filter((i) => words.every((w) => i.find.includes(w)));
   if (filter.startsWith('cat:') && !items.some(passes)) filter = 'all';
+  document.body.classList.toggle('archived-view', filter === 'archived');
   drawSide(found);
   drawSub();
   shown = found.filter(passes).sort(byDate);
@@ -198,8 +201,13 @@ function render(stay) {
   }
   shown = gs.flatMap((g) => [...g.batches.values()].flat());
   if (!shown.length) {
-    main.append(h('div', { class: 'empty' }, h('h2', {}, items.length ? 'Nothing matches' : 'Your Shelf is empty'),
-      h('p', {}, items.length ? 'Try fewer words, or choose Everything.' : 'Click the Tab Shelf icon in the toolbar and choose "Store this window".')));
+    const empty = !onShelf().length && filter !== 'archived';
+    main.append(h('div', { class: 'empty' },
+      h('h2', {}, words.length ? 'Nothing matches' : filter === 'archived' ? 'Nothing archived' : empty ? 'Your Shelf is empty' : 'Nothing here yet'),
+      h('p', {}, words.length ? 'Try fewer words.' : filter === 'archived' ? 'Archive a page from its ••• menu to keep it searchable without cluttering the Shelf.'
+        : empty ? 'Store the tabs you have open. They close, and wait here by date until you need them.' : 'Pick Everything to see all your pages.'),
+      words.length || (filter !== 'all' && !empty) ? h('button', { class: 'btn', onclick: () => { find.input.value = ''; pick('all'); } }, 'Show everything')
+        : empty ? h('button', { class: 'btn main', onclick: attempt(storeHere) }, glyph('shelf'), 'Store the tabs in this window') : null));
   }
   // Small steps: a group heading or 60 pages at a time.
   const steps = [];
@@ -226,9 +234,9 @@ function render(stay) {
 
 const toggleAll = (list) => { const on = list.every((i) => picked.has(i.key)); list.forEach((i) => (on ? picked.delete(i.key) : picked.add(i.key))); render(true); };
 const heading = (g) => h('div', { class: 'group' }, h('h2', {}, g.name), h('span', { class: 'hint' }, plural(g.list.length, 'page')),
-  h('div', { class: 'more' }, h('button', { class: 'btn small plain', onclick: () => toggleAll(g.list) }, 'Select'), h('button', { class: 'btn small plain', onclick: () => openBox(g.list) }, 'Open all')));
-const batchLine = (b) => h('div', { class: 'batch' }, h('span', {}, `${clock(b[0].lastSaved)}${b[0].wins > 1 ? ` · window ${b[0].win}` : ''} · ${plural(b.length, 'page')}`),
-  h('button', { class: 'btn small plain', onclick: () => openBox(b) }, glyph('window'), 'Open as a window'));
+  h('div', { class: 'more' }, h('button', { class: 'btn small plain', onclick: () => toggleAll(g.list) }, g.list.every((i) => picked.has(i.key)) ? 'Unselect' : 'Select all'), h('button', { class: 'btn small plain', onclick: () => openBox(g.list) }, glyph('open'), 'Open all')));
+const batchLine = (b) => h('div', { class: 'batch' }, h('span', {}, `Stored at ${clock(b[0].lastSaved)}${b[0].wins > 1 ? ` · window ${b[0].win}` : ''} · ${plural(b.length, 'page')}`),
+  h('button', { class: 'btn small plain', onclick: () => (b.length === 1 ? attempt(open)(b, { newWindow: true }) : openBox(b)) }, glyph('window'), 'Open as a window'));
 
 function titleLink(i) {
   return h('a', { class: 'title', href: i.url, title: i.url, draggable: false, onclick: (e) => { if (e.ctrlKey || e.shiftKey || e.metaKey) return; e.preventDefault(); attempt(open)([i]); } }, i.title);
@@ -258,7 +266,7 @@ const favBtn = (i) => h('button', { class: 'btn small plain round fav', 'aria-la
 const badges = (i) => [i.category ? h('span', { class: 'badge' }, h('span', { class: 'cut' }, i.category)) : null, h('span', { class: 'badge line live-badge' }, h('span', { class: 'dot' }), 'Open now'), i.saveCount > 1 ? h('span', { class: 'badge line' }, `Stored ${i.saveCount}×`) : null];
 
 function card(i, k) {
-  const el = h('article', { class: 'card glow' + (picked.has(i.key) ? ' on' : ''), 'data-key': i.key },
+  const el = h('article', { class: 'card glow' + (picked.has(i.key) ? ' on' : '') + (i.buried ? ' archived' : ''), 'data-key': i.key },
     h('div', { class: 'head' }, tile(i.url), h('span', { class: 'cut', title: `First stored ${shortDate(i.firstSaved)}${i.lastOpened ? ', last opened ' + shortDate(i.lastOpened) : ''}` }, i.host), favBtn(i), picker(i, () => el)),
     titleLink(i),
     i.aiSummary || i.about ? h('div', { class: 'about', title: i.aiSummary ? i.about : '' }, i.aiSummary || i.about) : null,
@@ -269,7 +277,7 @@ function card(i, k) {
   return el;
 }
 function line(i) {
-  const el = h('div', { class: 'row' + (picked.has(i.key) ? ' on' : ''), 'data-key': i.key }, picker(i, () => el), tile(i.url),
+  const el = h('div', { class: 'row' + (picked.has(i.key) ? ' on' : '') + (i.buried ? ' archived' : ''), 'data-key': i.key }, picker(i, () => el), tile(i.url),
     h('div', { class: 'mid' }, titleLink(i), h('div', { class: 'sub' }, h('span', { class: 'cut' }, [i.host, i.note || i.aiSummary || i.about].filter(Boolean).join(' · ')))),
     h('div', { class: 'go' }, badges(i).slice(0, 2), favBtn(i), openBtn(i), moreBtn(i)));
   draggable(el, i);
@@ -281,8 +289,9 @@ function cardMenu(btn, i) {
     { icon: 'behind', label: 'Open in background', run: () => attempt(open)([i], { behind: true }) },
     { icon: 'window', label: 'Open in new window', run: () => attempt(open)([i], { newWindow: true }) },
     { icon: 'link', label: 'Copy link', run: () => attempt(copyLinks)([i]) },
-    { icon: 'edit', label: 'Note and category', run: () => editBox(i) },
-    { icon: 'grave', label: 'Put away', run: () => putAway([i]) },
+    { icon: 'edit', label: 'Edit note and category', run: () => editBox(i) },
+    '-',
+    i.buried ? { icon: 'shelf', label: 'Restore to Shelf', run: () => unarchive([i]) } : { icon: 'archive', label: 'Archive', run: () => archive([i]) },
     { icon: 'trash', label: 'Delete', bad: true, run: () => remove([i]) }
   ]);
 }
@@ -293,16 +302,20 @@ function drawBar() {
   bar.hidden = !picked.size;
   document.body.classList.toggle('picking', picked.size > 0);
   if (!picked.size) return;
+  const c = chosen();
+  const away = c.filter((i) => i.buried), here = c.filter((i) => !i.buried);
   bar.replaceChildren(h('b', {}, `${picked.size.toLocaleString()} selected`),
     h('button', { class: 'btn main', onclick: () => openBox(chosen()) }, 'Open'),
-    h('button', { class: 'btn', onclick: () => moveBox(chosen()) }, 'Category'),
+    h('button', { class: 'btn', onclick: () => moveBox(chosen()) }, 'Set category'),
     h('button', { class: 'btn', onclick: () => organiseBox(chosen()) }, 'Organise'),
-    h('button', { class: 'btn', onclick: () => fileBox(chosen(), 'the selected pages') }, 'Download'),
+    h('button', { class: 'btn', onclick: () => fileBox(chosen(), 'the selected pages') }, 'Export'),
     h('button', { class: 'btn', onclick: () => attempt(copyLinks)(chosen()) }, 'Copy links'),
-    h('button', { class: 'btn', onclick: () => putAway(chosen()) }, 'Put away'),
+    here.length ? h('button', { class: 'btn', onclick: () => archive(here) }, 'Archive') : null,
+    away.length ? h('button', { class: 'btn', onclick: () => unarchive(away) }, 'Restore to Shelf') : null,
     h('button', { class: 'btn bad', onclick: () => remove(chosen()) }, 'Delete'),
-    h('button', { class: 'btn plain', onclick: () => { shown.forEach((i) => picked.add(i.key)); render(true); } }, 'All'),
-    h('button', { class: 'btn plain', onclick: () => { picked.clear(); render(true); } }, 'Clear'));
+    h('span', { class: 'sep' }),
+    h('button', { class: 'btn plain', onclick: () => { shown.forEach((i) => picked.add(i.key)); render(true); } }, 'Select all'),
+    h('button', { class: 'btn plain round', 'aria-label': 'Clear selection', title: 'Clear selection (Esc)', onclick: () => { picked.clear(); render(true); } }, glyph('x')));
 }
 
 // ---------- Actions ----------
@@ -320,17 +333,31 @@ function openBox(list) {
     const asleep = h('input', { type: 'checkbox', checked: list.length > 5 });
     const skip = h('input', { type: 'checkbox', checked: true });
     const go = (newWindow) => {
-      const some = skip.checked && closedNow.length ? closedNow : list;
+      const some = skip.checked ? closedNow : list;
       close();
+      if (!some.length) return toast('They are all open already.');
       if (asleep.checked) toast(`Opening ${plural(some.length, 'tab')}…`);
       attempt(open)(some, { newWindow, asleep: asleep.checked, many: true });
     };
     d.append(h('label', { class: 'check' }, asleep, h('span', {}, 'Open them asleep', h('div', { class: 'hint' }, 'Each one loads briefly, then uses almost no memory until you click it.'))),
-      closedNow.length && closedNow.length < list.length ? h('label', { class: 'check' }, skip, h('span', {}, `Skip ${list.length - closedNow.length} already open`)) : '',
+      closedNow.length < list.length ? h('label', { class: 'check' }, skip, h('span', {}, `Skip ${list.length - closedNow.length} already open`)) : '',
       h('div', { class: 'end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'),
         h('button', { class: 'btn line', onclick: () => go(false) }, 'In this window'),
         h('button', { class: 'btn main', onclick: () => go(true) }, 'In a new window')));
   });
+}
+
+function pick(v) {
+  filter = v;
+  history.replaceState(null, '', v === 'archived' ? '#archived' : location.pathname);
+  scrollTo(0, 0);
+  render();
+}
+async function storeHere() {
+  const tabs = (await chrome.tabs.query({ currentWindow: true })).filter((t) => isSavable(t.url || ''));
+  if (!tabs.length) throw new Error('There are no web pages in this window to store.');
+  const r = await send({ type: 'save', tabIds: tabs.map((t) => t.id), close: (await settings()).closeAfterSave });
+  toast(`${plural(r.stored, 'page')} stored.`, { label: 'Undo', run: attempt(undo) });
 }
 
 async function edit(keys, patch) {
@@ -353,7 +380,7 @@ function editBox(i) {
     const c = categoryField(i.category);
     d.append(h('div', { class: 'stack' }, h('label', {}, 'Your note', note), h('label', {}, 'Category', c.field, c.names)),
       h('div', { class: 'end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'),
-        h('button', { class: 'btn main', onclick: () => { close(); attempt(edit)([i.key], { note: note.value.trim(), category: c.field.value.trim() }); } }, 'Save')));
+        h('button', { class: 'btn main', onclick: () => { close(); attempt(async () => { await edit([i.key], { note: note.value.trim(), category: c.field.value.trim() }); toast('Saved.'); })(); } }, 'Save')));
   });
 }
 
@@ -361,7 +388,7 @@ function moveBox(list) {
   dialog(`Category for ${plural(list.length, 'page')}`, (d, close) => {
     const c = categoryField('');
     d.append(c.field, c.names, h('div', { class: 'end' }, h('button', { class: 'btn', onclick: close }, 'Cancel'),
-      h('button', { class: 'btn main', onclick: () => { close(); attempt(edit)(list.map((i) => i.key), { category: c.field.value.trim() }); } }, 'Save')));
+      h('button', { class: 'btn main', onclick: () => { const v = c.field.value.trim(); close(); attempt(async () => { await edit(list.map((i) => i.key), { category: v }); toast(v ? `${plural(list.length, 'page')} moved to ${v}.` : 'Category cleared.'); })(); } }, 'Save')));
   });
 }
 
@@ -371,13 +398,20 @@ async function copyLinks(list) {
 }
 
 const elsOf = (list) => { const k = new Set(list.map((i) => i.key)); return [...main.querySelectorAll('[data-key]')].filter((el) => k.has(el.dataset.key)); };
-// Off the Shelf, but still kept in the Graveyard.
-const putAway = attempt(async (list) => {
+// Off the Shelf, but still kept and searchable under Archived.
+const archive = attempt(async (list) => {
   const keys = list.map((i) => i.key);
   await leave(elsOf(list));
   for (const k of keys) picked.delete(k);
   await edit(keys, { buried: Date.now() });
-  toast(`${plural(list.length, 'page')} put away.`, { label: 'Undo', run: attempt(() => edit(keys, { buried: 0 })) });
+  toast(`${plural(list.length, 'page')} archived.`, { label: 'Undo', run: attempt(() => edit(keys, { buried: 0 })) });
+});
+const unarchive = attempt(async (list) => {
+  const keys = list.map((i) => i.key);
+  await leave(elsOf(list));
+  for (const k of keys) picked.delete(k);
+  await edit(keys, { buried: 0 });
+  toast(`${plural(list.length, 'page')} back on the Shelf.`, { label: 'Undo', run: attempt(() => edit(keys, { buried: Date.now() })) });
 });
 
 const remove = attempt(async (list) => {
@@ -399,7 +433,7 @@ const remove = attempt(async (list) => {
 const today = () => dayOf(Date.now());
 
 function fileBox(list, what) {
-  dialog('Download', (d, close) => {
+  dialog('Export', (d, close) => {
     const option = (title, text, run, label = 'Download') => h('div', { class: 'choice' }, h('div', {}, h('b', {}, title), h('div', {}, h('small', {}, text))), h('button', { class: 'btn', onclick: attempt(run) }, label));
     d.append(h('p', {}, `The first two contain ${what} (${plural(list.length, 'page')}).`), h('div', { class: 'stack' },
       option('File for an AI', 'Give it to ChatGPT, Claude, Gemini or any other and ask it to search, summarise or organise. Private sites are left out.', async () => {
@@ -408,47 +442,11 @@ function fileBox(list, what) {
         close();
         toast(`${plural(f.count, 'page')} in the file, about ${Math.round(f.text.length / 4000) || 1}k tokens.${f.hidden ? ` ${f.hidden} private left out.` : ''}`);
       }),
-      option('Spreadsheet (CSV)', 'Opens in Excel or Google Sheets. Includes private sites.', async () => { download(`tab-shelf-${today()}.csv`, csvFile(list), 'text/csv'); close(); }),
-      option('Full backup', 'Everything you keep, on the Shelf and put away.', async () => { await backup(false); close(); }),
-      option('Restore a backup', 'Adds the pages back without making repeats.', () => { close(); restore(); }, 'Choose file')));
-    d.append(h('div', { class: 'end' }, h('button', { class: 'btn', onclick: close }, 'Close')));
+      option('Spreadsheet (CSV)', 'Opens in Excel or Google Sheets. Includes private sites.', async () => { download(`tab-shelf-${today()}.csv`, csvFile(list), 'text/csv'); close(); toast('Spreadsheet saved to Downloads.'); }),
+      option('Full backup', 'Everything you keep, including archived pages. Restore it from Settings.', async () => { await backup(false); close(); toast('Backup saved to Downloads.'); })));
+    d.append(h('div', { class: 'end' }, h('a', { class: 'btn plain', href: 'settings.html#backup' }, 'Backup and restore settings'), h('button', { class: 'btn', onclick: close }, 'Close')));
   });
 }
-
-async function backup(quiet) {
-  const text = backupFile(await all('shelf'));
-  if (!quiet) download(`tab-shelf-backup-${today()}.json`, text, 'application/json');
-  else {
-    const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-    await chrome.downloads.download({ url, filename: `TabShelf backups/tab-shelf-backup-${today()}.json`, conflictAction: 'overwrite', saveAs: false });
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-  }
-  await kvSet('lastBackup', Date.now());
-}
-
-function pickFile(accept) {
-  return new Promise((res) => { const f = h('input', { type: 'file', accept }); f.onchange = () => res(f.files[0]); f.click(); });
-}
-
-const restore = attempt(async () => {
-  const file = await pickFile('.json');
-  if (!file) return;
-  let data;
-  try { data = readBackup(await file.text()); } catch { throw new Error('That is not a Tab Shelf backup file.'); }
-  confirmBox('Restore this backup?', `It adds ${plural(data.shelf.length, 'page')}. Pages you already have are combined.`, 'Restore', async () => {
-    const put = async (store, rows, merge) => {
-      for (let n = 0; n < rows.length; n += 500) {
-        const part = new Map();
-        for (const r of rows.slice(n, n + 500)) part.set(r.key, merge(part.get(r.key), r));
-        await change(store, [...part.keys()], (old, k) => merge(old, part.get(k)));
-      }
-    };
-    await put('shelf', data.shelf, mergeShelf);
-    announce('shelf');
-    await load();
-    toast('Backup restored.');
-  });
-});
 
 // ---------- Organise ----------
 
@@ -472,12 +470,12 @@ async function organiseBox(list) {
     const where = opts.ai.provider === 'custom' ? 'your AI service' : PROVIDERS[opts.ai.provider]?.name || 'your AI service';
     d.append(h('div', { class: 'stack' },
       h('div', { class: 'choice' }, h('div', {}, h('b', {}, 'Use your own AI chat (no setup)'), h('div', {}, h('small', {}, 'Download the file, give it to any AI and ask it to organise. Then paste its answer here.'))),
-        h('div', { class: 'stack' }, h('button', { class: 'btn', onclick: () => { close(); fileBox(scope, list ? 'the selected pages' : 'what is showing'); } }, 'Get file'), h('button', { class: 'btn', onclick: () => { close(); answerBox(); } }, 'Paste answer'))),
+        h('div', { class: 'stack' }, h('button', { class: 'btn', onclick: attempt(async () => { const f = aiFile(scope, { privateSites: opts.privateSites }); download(`tab-shelf-for-ai-${today()}.md`, f.text, 'text/markdown'); toast(`File saved with ${plural(f.count, 'page')}. Give it to your AI, then paste its answer.`); }) }, '1. Get file'), h('button', { class: 'btn', onclick: () => { close(); answerBox(); } }, '2. Paste answer'))),
       h('div', { class: 'choice' }, h('div', {}, h('b', {}, ready ? `Sort automatically with ${where}` : 'Sort automatically'),
         h('div', {}, h('small', {}, ready
           ? `Sends the title, site and description of ${plural(safe.length, list || !unsorted.length ? 'page' : 'unsorted page')} to ${where}. Links, notes and page text are not sent.${skip ? ` ${skip} private left out.` : ''}`
           : 'Needs a free AI key. Add one in Settings.'))),
-        ready ? h('button', { class: 'btn main', disabled: !safe.length, onclick: () => { close(); runAi(safe, opts); } }, 'Sort') : h('a', { class: 'btn main', href: 'settings.html#ai' }, 'Set up'))),
+        ready ? h('button', { class: 'btn main', disabled: !safe.length, onclick: () => { close(); runAi(safe, opts); } }, 'Sort') : h('button', { class: 'btn main', onclick: () => attempt(send)({ type: 'page', name: 'settings.html#ai' }) }, 'Set up'))),
       h('div', { class: 'end' }, h('button', { class: 'btn', onclick: close }, 'Close')));
   });
 }
@@ -513,7 +511,7 @@ function runAi(list, opts) {
       onRows: applyRows
     }).then((r) => { status.textContent = `Done. ${plural(r.changed, 'page')} organised.${r.missed ? ` ${r.missed} got no usable answer, so they stay as they were.` : ''}`; },
       (e) => { status.textContent = e.name === 'AbortError' ? 'Stopped.' : `${e.message} Anything already sorted is kept.`; })
-      .finally(() => { btn.textContent = 'Close'; load(); });
+      .finally(() => { btn.textContent = 'Close'; load().catch(() => {}); });
   });
   box.addEventListener('close', () => stop.abort());
 }
@@ -523,12 +521,11 @@ function runAi(list, opts) {
 palette({
   pages: () => items, open: (p, how) => attempt(open)([p], how),
   actions: [
-    { icon: 'sort', label: 'Organise', run: () => organiseBox() }, { icon: 'down', label: 'Download', run: () => fileBox(shown, 'what is showing') }, { icon: 'undo', label: 'Undo the last store', run: () => attempt(undo)() },
-    { icon: 'moon', label: 'Sleep other tabs', run: sleepBox }, { icon: 'behind', label: 'Close repeated tabs', run: attempt(closeRepeats) }
+    { icon: 'sort', label: 'Organise', run: () => organiseBox() }, { icon: 'down', label: 'Export', run: () => fileBox(shown, 'what is showing') }, { icon: 'undo', label: 'Undo the last store', run: () => attempt(undo)() },
+    { icon: 'archive', label: 'Show archived pages', run: () => pick('archived') }, { icon: 'all', label: 'Show everything', run: () => pick('all') }
   ]
 });
-const away = document.querySelector('.side a[href="graveyard.html"]');
-dropOn(away, (list) => putAway(list));
+window.addEventListener('hashchange', () => pick(location.hash === '#archived' ? 'archived' : 'all'));
 
 const busyWith = () => document.querySelector('dialog[open], .menu');
 let missed = false;
@@ -537,12 +534,11 @@ window.addEventListener('dialog-closed', () => { if (missed) { missed = false; l
 document.addEventListener('visibilitychange', () => { if (!document.hidden && missed && !busyWith()) { missed = false; load(); } });
 document.addEventListener('keydown', (e) => {
   if (busyWith() || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName) && document.activeElement.type !== 'checkbox') return;
+  if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && shown.length) { e.preventDefault(); shown.forEach((i) => picked.add(i.key)); render(true); }
   if (!picked.size) return;
   if (e.key === 'Escape') { picked.clear(); render(true); }
   if (e.key === 'Delete') remove(chosen());
-  if (e.key.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); shown.forEach((i) => picked.add(i.key)); render(true); }
 });
 await load();
 
-const last = await kvGet('lastBackup');
-if ((await settings()).weeklyBackup && items.length && (!last || Date.now() - last > 7 * 864e5)) backup(true).catch(() => {});
+weekly().catch((e) => toast(`The weekly backup could not be saved: ${e.message}`));

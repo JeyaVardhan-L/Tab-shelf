@@ -20,6 +20,8 @@ async function eachLimited(list, limit, fn) {
   }));
 }
 
+// Page descriptions need site access, which is optional and asked for in Settings.
+const canRead = () => chrome.permissions.contains({ origins: ['<all_urls>'] }).catch(() => false);
 async function describe(tab, rules) {
   if (tab.discarded || tab.status === 'unloaded' || !/^https?:/i.test(tab.url) || isPrivate(tab.url, rules)) return null;
   const run = chrome.scripting.executeScript({ target: { tabId: tab.id }, func: describePage })
@@ -40,7 +42,7 @@ async function save({ tabIds, close }) {
   if (!tabs.length) return { ok: false, error: 'There are no web pages to store here.' };
 
   const info = new Map();
-  await eachLimited(tabs, 8, async (t) => info.set(t.id, await describe(t, opts.privateSites)));
+  if (await canRead()) await eachLimited(tabs, 8, async (t) => info.set(t.id, await describe(t, opts.privateSites)));
 
   const now = Date.now();
   const batch = now.toString(36);
@@ -207,6 +209,15 @@ function settled(tabId, ms) {
   });
 }
 
+function titled(tabId, ms) {
+  return new Promise((resolve) => {
+    const done = () => { chrome.tabs.onUpdated.removeListener(on); clearTimeout(timer); resolve(); };
+    const on = (id, c, t) => { if (id === tabId && (c.status === 'complete' || (t.url && t.title && t.title !== t.url && t.favIconUrl))) done(); };
+    const timer = setTimeout(done, ms);
+    chrome.tabs.onUpdated.addListener(on);
+  });
+}
+
 async function openTabs({ urls, pinned = [], windowId, newWindow, asleep, behind, many, quiet, ordered }) {
   const list = urls.map((url, i) => ({ url, pinned: !!pinned[i], at: i })).filter((x) => isSavable(x.url));
   const ids = new Array(urls.length).fill(null);
@@ -237,16 +248,17 @@ async function openTabs({ urls, pinned = [], windowId, newWindow, asleep, behind
   }
   // A few at a time, so opening 40 tabs doesn't stall the laptop.
   let opened = newWindow ? 1 : 0;
-  await eachLimited(list, asleep ? 3 : 4, async (x) => {
+  await eachLimited(list, asleep ? 6 : 4, async (x) => {
     const t = await chrome.tabs.create({ url: x.url, windowId: target, active: single && !behind, pinned: x.pinned }).catch(() => null);
     if (!t) return;
     ids[x.at] = t.id;
     opened++;
     if (single) return;
-    await settled(t.id, asleep ? 12000 : 4000);
+    // A sleeping tab only needs its title and icon, so it is put to sleep as soon as it has them.
+    await (asleep ? titled(t.id, 6000) : settled(t.id, 4000));
     if (asleep) {
       const live = await chrome.tabs.get(t.id).catch(() => null);
-      if (live && !live.active && isSavable(live.url)) {
+      if (live && !live.active && isSavable(live.url || live.pendingUrl)) {
         const slept = await chrome.tabs.discard(t.id).catch(() => null);
         if (slept?.id) ids[x.at] = slept.id;   // a sleeping tab can come back with a new id
       }
@@ -314,21 +326,20 @@ const offerText = (s) => `${s.windows} window${s.windows === 1 ? '' : 's'}, ${s.
 async function offer() {
   const s = await elsewhere().catch(() => null);
   if (!s || !chrome.notifications || (await kvGet('offered')) === s.id) return;
-  await kvSet('offered', s.id);
   chrome.notifications.create(OFFER, {
     type: 'basic', iconUrl: 'icons/128.png', requireInteraction: true, priority: 2,
     title: `Continue from ${s.device}?`, message: offerText(s),
     buttons: [{ title: 'Open these windows' }, { title: 'Not now' }]
-  });
+  }, () => kvSet('offered', s.id));
 }
 let offerTimer;
 const offerSoon = () => { clearTimeout(offerTimer); offerTimer = setTimeout(offer, 4000); };
 async function answerOffer(open) {
-  const s = await elsewhere().catch(() => null);
+  const id = (await kvGet('offered')) || (await elsewhere().catch(() => null))?.id;
   chrome.notifications.clear(OFFER);
-  if (!s) return;
-  if (open) await openSnap({ id: s.id, tidy: true }).catch(() => {});
-  else await handled(s.id);
+  if (!id) return;
+  if (open) await openSnap({ id, tidy: true }).catch((e) => warn('Could not open that snap', e.message));
+  else await handled(id);
 }
 
 // Opens a snap as new windows. With replace, the windows open now are snapped first, then closed.
@@ -353,17 +364,37 @@ async function openSnap({ id, replace, tidy }) {
   return { ok: true, windows: wins.length, opened };
 }
 
-async function autoSnap() {
-  if ((await settings()).autoSnap) await inTurn(() => takeSnap({ auto: true })).catch(() => {});
+// Auto-snap waits until tabs have been still for two minutes, and rewrites at most every ten,
+// unless the computer goes idle or locks: then it snaps straight away, so the latest tabs travel.
+const STILL = 2 * 60000, GAP = 10 * 60000;
+const touched = () => chrome.storage.session.set({ touched: Date.now() });
+async function autoSnap(now) {
+  if (!(await settings()).autoSnap) return;
+  if (!now) {
+    const { touched: t = 0 } = await chrome.storage.session.get('touched');
+    const last = (await kvGet('snappedAt')) || 0;
+    if (Date.now() - t < STILL || Date.now() - last < GAP) return;
+  }
+  await inTurn(() => takeSnap({ auto: true })).catch(() => {});
+}
+for (const ev of [chrome.tabs.onCreated, chrome.tabs.onRemoved, chrome.tabs.onMoved, chrome.tabs.onAttached]) ev.addListener(touched);
+chrome.tabs.onUpdated.addListener((id, c) => { if (c.url || c.pinned !== undefined || c.groupId !== undefined) touched(); });
+chrome.idle?.setDetectionInterval(120);
+chrome.idle?.onStateChanged.addListener((state) => { if (state !== 'active') autoSnap(true); });
+
+// A notification for quick actions that have no page of their own, such as the right-click menu.
+function warn(title, message) {
+  chrome.notifications?.create('', { type: 'basic', iconUrl: 'icons/128.png', title, message: message || 'Please try again.' });
 }
 
 // ---------- Wiring ----------
 
 async function openPage(name) {
   const url = ownPage(name);
-  const open = (await chrome.tabs.query({})).find((t) => (t.url || '').split('#')[0].split('?')[0] === url);
+  const bare = (u) => (u || '').split('#')[0].split('?')[0];
+  const open = (await chrome.tabs.query({})).find((t) => bare(t.url) === bare(url));
   if (open) {
-    await chrome.tabs.update(open.id, { active: true });
+    await chrome.tabs.update(open.id, open.url === url ? { active: true } : { active: true, url });
     await chrome.windows.update(open.windowId, { focused: true });
   } else await chrome.tabs.create({ url });
   return { ok: true };
@@ -381,8 +412,20 @@ const actions = {
   openSnap: (m) => openSnap(m),
   deleteSnap: async (m) => { await snaps.remove(m.id); return { ok: true }; },
   clearSnaps: async () => { await snaps.clearAll(); await kvSet('autoSnapWas', ''); return { ok: true }; },
-  rename: async (m) => { const name = String(m.name || '').replace(/·/g, '-').trim().slice(0, 40); if (!name) return { ok: false, error: 'Give this computer a name.' }; await kvSet('device', name); await kvSet('autoSnapWas', ''); return { ok: true }; },
+  // The old name's auto snap would otherwise look like another computer, so it goes.
+  rename: async (m) => {
+    const name = String(m.name || '').replace(/·/g, '-').trim().slice(0, 40);
+    if (!name) return { ok: false, error: 'Give this computer a name.' };
+    const was = await device();
+    if (was === name) return { ok: true };
+    await kvSet('device', name);
+    await kvSet('autoSnapWas', '');
+    for (const s of await snaps.list()) if (s.auto && s.device === was) await snaps.remove(s.id).catch(() => {});
+    if ((await settings()).autoSnap) await inTurn(() => takeSnap({ auto: true })).catch(() => {});
+    return { ok: true };
+  },
   autoSnapNow: () => inTurn(() => takeSnap({ auto: true })),
+  canRead: async () => ({ ok: true, yes: await canRead() }),
   elsewhere: async () => { const s = await elsewhere(); return { ok: true, snap: s, text: s && offerText(s) }; },
   notNow: async (m) => { await handled(m.id); return { ok: true }; }
 };
@@ -395,16 +438,16 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
 
 async function setUp() {
   await chrome.storage.local.setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
-  chrome.alarms.create('autosnap', { delayInMinutes: 1, periodInMinutes: 1 });
+  await chrome.alarms.create('autosnap', { delayInMinutes: 1, periodInMinutes: 1 });
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: 'shelf', title: 'Open Shelf', contexts: ['action'] });
-  chrome.contextMenus.create({ id: 'graveyard', title: 'Open Graveyard', contexts: ['action'] });
+  chrome.contextMenus.create({ id: 'archived', title: 'Open archived pages', contexts: ['action'] });
   chrome.contextMenus.create({ id: 'store-page', title: 'Store this page on the Shelf', contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   chrome.contextMenus.create({ id: 'store-link', title: 'Store this link on the Shelf', contexts: ['link'], targetUrlPatterns: ['http://*/*', 'https://*/*'] });
 }
 chrome.runtime.onInstalled.addListener(async (d) => {
   await setUp();
-  if (d.reason === 'install') await openPage('shelf.html');
+  if (d.reason === 'install') await openPage('settings.html#welcome');
   offerSoon();
 });
 chrome.runtime.onStartup.addListener(async () => { await setUp(); offerSoon(); });
@@ -413,17 +456,23 @@ chrome.bookmarks.onCreated.addListener(offerSoon);
 chrome.notifications?.onClicked.addListener((n) => { if (n === OFFER) answerOffer(true); });
 chrome.notifications?.onButtonClicked.addListener((n, i) => { if (n === OFFER) answerOffer(i === 0); });
 chrome.alarms.onAlarm.addListener((a) => { if (a.name === 'autosnap') autoSnap(); });
+// Alarms can be lost when Chrome restores a session without a fresh start, so check on every wake.
+chrome.alarms.get('autosnap').then((a) => { if (!a) chrome.alarms.create('autosnap', { delayInMinutes: 1, periodInMinutes: 1 }); });
 chrome.contextMenus.onClicked.addListener((i, tab) => {
-  if (i.menuItemId === 'store-page') inTurn(() => save({ tabIds: [tab.id], close: false })).then(tick, () => tick());
-  else if (i.menuItemId === 'store-link') inTurn(() => saveLink(i.linkUrl)).then(tick, () => tick());
-  else openPage(i.menuItemId === 'graveyard' ? 'graveyard.html' : 'shelf.html');
+  if (i.menuItemId === 'store-page') inTurn(() => save({ tabIds: [tab.id], close: false })).then(tick, tick);
+  else if (i.menuItemId === 'store-link') inTurn(() => saveLink(i.linkUrl, i.linkText || i.selectionText)).then(tick, tick);
+  else openPage(i.menuItemId === 'archived' ? 'shelf.html#archived' : 'shelf.html');
 });
 
 // A short sign on the toolbar icon that it worked.
+// A failure also says why, since there is no page open to show it.
+let tickTimer;
 async function tick(r) {
   await chrome.action.setBadgeBackgroundColor({ color: r?.ok ? '#171717' : '#e7000b' });
   await chrome.action.setBadgeText({ text: r?.ok ? '\u2713' : '!' });
-  setTimeout(() => chrome.action.setBadgeText({ text: '' }), 1800);
+  if (!r?.ok) warn('Not stored', r?.error || r?.message);
+  clearTimeout(tickTimer);
+  tickTimer = setTimeout(() => chrome.action.setBadgeText({ text: '' }), 1800);
 }
 
 // Type "ts" then a space in the address bar to find and open a stored page.
@@ -434,19 +483,20 @@ async function lookUp(text) {
   const has = (s) => words.every((w) => s.toLowerCase().includes(w));
   const found = (await all('shelf')).filter((i) => has([i.title, i.url, i.about, i.note, i.category].join(' ')));
   found.sort((a, b) => !!a.buried - !!b.buried || b.lastSaved - a.lastSaved);
-  return found.slice(0, 6).map((p) => ({ p, from: p.buried ? 'Graveyard' : 'Shelf' }));
+  return found.slice(0, 6).map((p) => ({ p, from: p.buried ? 'Archived' : 'Shelf' }));
 }
+chrome.omnibox.setDefaultSuggestion({ description: 'Search your Tab Shelf: type a few words from a title or site' });
 chrome.omnibox.onInputChanged.addListener(async (text, suggest) => {
   const found = await lookUp(text);
   suggest(found.map(({ p, from }) => ({ content: p.url, description: `${xml((p.title || p.host).slice(0, 90))} <dim>${xml(p.host)} (${from})</dim>` })));
 });
 chrome.omnibox.onInputEntered.addListener(async (text, how) => {
   const url = isSavable(text) ? text : (await lookUp(text))[0]?.p.url;
-  if (!url) return openPage('shelf.html');
+  if (!url) return openPage('shelf.html?q=' + encodeURIComponent(text.trim()));
   await openTabs({ urls: [url], behind: how === 'newBackgroundTab' });
 });
 chrome.commands.onCommand.addListener((c) => { if (c === 'open-shelf') openPage('shelf.html');
   if (c === 'store-tab') chrome.tabs.query({ active: true, lastFocusedWindow: true }).then(async ([t]) => {
-    if (t) inTurn(async () => save({ tabIds: [t.id], close: (await settings()).closeAfterSave })).then(tick, () => tick());
+    if (t) inTurn(async () => save({ tabIds: [t.id], close: (await settings()).closeAfterSave })).then(tick, tick);
   });
 });

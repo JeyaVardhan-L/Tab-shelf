@@ -37,13 +37,17 @@ const PATHS = {
   eye: 'M3 12s3.500-6 9-6 9 6 9 6-3.500 6-9 6-9-6-9-6M12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5',
   tag: 'M4 4h8l8 8-8 8-8-8zM8 8h.01',
   plus: 'M12 5v14M5 12h14',
-  key: 'M4 12h.01M8 9h8M8 12h8M8 15h5'
+  key: 'M4 12h.01M8 9h8M8 12h8M8 15h5',
+  archive: 'M4 5h16v4H4zM5 9v10h14V9M10 13h4',
+  chev: 'M6 9l6 6 6-6',
+  x: 'M6 6l12 12M18 6L6 18',
+  snap: 'M4 8a2 2 0 0 1 2-2h2l2-2h4l2 2h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2zM12 10a3 3 0 1 0 0 6 3 3 0 0 0 0-6'
 };
 export function glyph(name) {
   const NS = 'http://www.w3.org/2000/svg';
   const s = document.createElementNS(NS, 'svg');
   s.setAttribute('viewBox', '0 0 24 24');
-  s.setAttribute('class', name === 'more' ? 'i dots' : 'i');
+  s.setAttribute('class', name === 'more' ? 'i dots' : name === 'chev' ? 'i chev' : 'i');
   s.setAttribute('aria-hidden', 'true');
   const p = document.createElementNS(NS, 'path');
   p.setAttribute('d', PATHS[name]);
@@ -80,8 +84,9 @@ export const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' 
 
 export function dialog(title, build) {
   const d = h('dialog');
-  d.append(h('h2', {}, title));
+  d.append(h('h2', {}, title), h('button', { class: 'btn small plain round x', 'aria-label': 'Close', title: 'Close', onclick: () => d.close() }, glyph('x')));
   build(d, () => d.close());
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); });
   d.addEventListener('close', () => { d.remove(); window.dispatchEvent(new Event('dialog-closed')); });
   document.body.append(d);
   d.showModal();
@@ -96,14 +101,14 @@ export function confirmBox(title, text, yes, run, bad) {
 // A small menu under (or above) the button that opened it.
 export function menu(anchor, entries) {
   document.querySelector('.menu')?.remove();
-  const el = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, entries.filter(Boolean).map((e) =>
+  const el = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, entries.filter(Boolean).map((e) => e === '-' ? h('hr') :
     h('button', { role: 'menuitem', class: e.bad ? 'bad' : '', onclick: () => { el.hidePopover(); e.run(); } }, glyph(e.icon), e.label)));
   (anchor.closest('dialog') || document.body).append(el);
-  el.addEventListener('toggle', (e) => { if (e.newState === 'closed') el.remove(); });
+  el.addEventListener('toggle', (e) => { if (e.newState === 'closed') { el.remove(); window.dispatchEvent(new Event('dialog-closed')); } });
   el.addEventListener('keydown', (e) => {
     if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
     e.preventDefault();
-    const all = [...el.children];
+    const all = [...el.querySelectorAll('button')];
     const i = all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
     all[(i + all.length) % all.length].focus();
   });
@@ -111,7 +116,7 @@ export function menu(anchor, entries) {
   const a = anchor.getBoundingClientRect();
   el.style.left = Math.max(8, Math.min(a.right - el.offsetWidth, innerWidth - el.offsetWidth - 8)) + 'px';
   el.style.top = (a.bottom + el.offsetHeight + 10 > innerHeight ? Math.max(8, a.top - el.offsetHeight - 6) : a.bottom + 6) + 'px';
-  el.firstChild.focus();
+  el.querySelector('button')?.focus();
 }
 
 export function segmented(label, options, value, onpick) {
@@ -162,6 +167,32 @@ document.addEventListener('pointermove', (e) => {
   el.style.setProperty('--my', e.clientY - r.top + 'px');
 }, { passive: true });
 
+// A faint grid behind every page that lights up around the pointer and ripples on click.
+export function gridlight() {
+  const el = h('div', { class: 'gridlight idle', 'aria-hidden': 'true' });
+  document.body.prepend(el);
+  let asked = 0, rest;
+  document.addEventListener('pointermove', (e) => {
+    if (!moves() || asked) return;
+    asked = requestAnimationFrame(() => {
+      asked = 0;
+      el.style.setProperty('--gx', e.clientX + 'px');
+      el.style.setProperty('--gy', e.clientY + 'px');
+      el.classList.remove('idle');
+      clearTimeout(rest);
+      rest = setTimeout(() => el.classList.add('idle'), 1400);
+    });
+  }, { passive: true });
+  document.addEventListener('pointerleave', () => el.classList.add('idle'));
+  document.addEventListener('pointerdown', (e) => {
+    if (!moves() || e.target.closest('button, a, input, select, textarea, label, dialog, .card, .row')) return;
+    const ring = h('i');
+    ring.style.left = e.clientX + 'px'; ring.style.top = e.clientY + 'px';
+    el.append(ring);
+    setTimeout(() => ring.remove(), 800);
+  });
+}
+
 // The artifact: a cube cluster that drifts slightly with the pointer.
 export function artifact() {
   const el = h('div', { class: 'artifact', 'aria-hidden': 'true' }, h('img', { src: 'art/cubes.webp', alt: '' }));
@@ -179,8 +210,9 @@ function readout() {
   const big = h('span', {}), part = h('small', {}), label = h('span', { class: 'hud' });
   const draw = () => {
     const d = new Date();
-    const [hm, ap] = d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }).split(' ');
-    big.textContent = hm; part.textContent = ap || '';
+    const parts = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).formatToParts(d);
+    big.textContent = parts.filter((p) => p.type !== 'dayPeriod').map((p) => p.value).join('').trim();
+    part.textContent = parts.find((p) => p.type === 'dayPeriod')?.value || '';
     label.textContent = 'Local time · ' + d.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
     setTimeout(draw, 60000 - (Date.now() % 60000) + 20);
   };
@@ -248,9 +280,10 @@ export function frame({ page, title, art, acts = [], tools = [] }) {
   document.body.append(h('div', { class: 'frame' },
     h('aside', { class: 'side' },
       h('a', { class: 'brand', href: 'shelf.html' }, h('img', { src: 'icons/48.png', alt: '' }), h('span', {}, 'Tab Shelf')),
-      link('shelf', 'Shelf', 'shelf'), link('graveyard', 'Graveyard', 'grave'), link('settings', 'Settings', 'gear'),
+      link('shelf', 'Shelf', 'shelf'), link('settings', 'Settings', 'gear'),
       extra, h('div', { class: 'foot' }, meter,
         h('button', { class: 'pickcat', onclick: () => window.dispatchEvent(new Event('palette')) }, glyph('search'), h('span', { class: 'cut' }, 'Quick find'), h('kbd', {}, 'Ctrl K')))),
     h('main', { class: 'page' }, hero, tools.length ? h('div', { class: 'tools' }, tools) : null, main)));
+  gridlight();
   return { main, sub, extra, meter };
 }

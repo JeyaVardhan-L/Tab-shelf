@@ -98,14 +98,16 @@ export async function list() {
     for (const s of tree.children || []) {
       if (s.url) continue;
       let windows = 0, tabs = 0;
+      const peek = [];
+      const look = (c) => { if (c.url && peek.length < 3) peek.push(c.url); };
       for (const w of s.children || []) {
-        if (w.url) { tabs++; continue; }
-        const n = (w.children || []).reduce((k, c) => k + (c.url ? 1 : (c.children || []).filter((x) => x.url).length), 0);
+        if (w.url) { tabs++; look(w); continue; }
+        const n = (w.children || []).reduce((k, c) => { if (c.url) { look(c); return k + 1; } (c.children || []).forEach(look); return k + (c.children || []).filter((x) => x.url).length; }, 0);
         if (n) { windows++; tabs += n; }
       }
       const auto = s.title.startsWith('Auto · ');
       const parts = s.title.split(' · ');
-      out.push({ id: s.id, title: s.title, auto, device: auto ? s.title.slice(7) : parts.length > 1 ? parts[parts.length - 1] : '', made: s.dateAdded, windows, tabs });
+      out.push({ id: s.id, title: s.title, auto, device: auto ? s.title.slice(7) : parts.length > 1 ? parts[parts.length - 1] : '', made: s.dateAdded, windows, tabs, peek });
     }
   }
   return out.sort((a, b) => b.made - a.made);

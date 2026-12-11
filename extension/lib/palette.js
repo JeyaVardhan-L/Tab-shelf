@@ -2,11 +2,11 @@
 import { h, glyph, tile, wordsOf, pref } from './ui.js';
 
 export function palette({ pages = () => [], open, actions = [] }) {
-  const go = (name) => () => { location.href = name + '.html'; };
+  const go = (name) => () => { location.href = name; };
   const always = [
-    { icon: 'shelf', label: 'Go to Shelf', run: go('shelf') },
-    { icon: 'grave', label: 'Go to Graveyard', run: go('graveyard') },
-    { icon: 'gear', label: 'Go to Settings', run: go('settings') }
+    { icon: 'shelf', label: 'Go to Shelf', run: go('shelf.html') },
+    { icon: 'archive', label: 'Show archived pages', run: go('shelf.html#archived') },
+    { icon: 'gear', label: 'Go to Settings', run: go('settings.html') }
   ];
   const launch = () => {
     if (document.querySelector('dialog[open]')) return;
@@ -27,7 +27,7 @@ export function palette({ pages = () => [], open, actions = [] }) {
       const hits = open ? pages().filter((p) => words.every((w) => p.find.includes(w))).sort((a, b) => !!a.buried - !!b.buried || b.lastSaved - a.lastSaved).slice(0, words.length ? 30 : 6) : [];
       rows = [];
       const add = (r, kids) => { r.el = h('div', { class: 'hit', role: 'option', onclick: (e) => run(r, e.ctrlKey ? { behind: true } : {}) }, kids); rows.push(r); return r.el; };
-      const pageRows = hits.map((p) => add({ page: p }, [tile(p.url), h('div', {}, h('b', { class: 'cut' }, p.title), h('small', { class: 'cut' }, p.host + (p.buried ? ' · put away' : '')))]));
+      const pageRows = hits.map((p) => add({ page: p }, [tile(p.url), h('div', {}, h('b', { class: 'cut' }, p.title), h('small', { class: 'cut' }, p.host + (p.buried ? ' · archived' : '')))]));
       const actRows = acts.map((a) => add({ run: a.run }, [h('span', { class: 'tile' }, glyph(a.icon)), h('div', {}, h('b', { class: 'cut' }, a.label))]));
       list.replaceChildren(...(pageRows.length ? [h('div', { class: 'caption' }, words.length ? 'Pages' : 'Recent'), ...pageRows] : []), ...(actRows.length ? [h('div', { class: 'caption' }, 'Actions'), ...actRows] : []),
         ...(rows.length ? [] : [h('div', { class: 'empty', style: 'padding:40px' }, 'Nothing matches.')]));

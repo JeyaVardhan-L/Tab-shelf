@@ -74,10 +74,12 @@ export async function saveSettings(patch) {
   return next;
 }
 
+// One channel per page: a page never hears its own announcements, only other pages'.
+let channel;
+const tune = () => (channel ||= new BroadcastChannel('tabshelf'));
 export function announce(what) {
-  try { const c = new BroadcastChannel('tabshelf'); c.postMessage(what); c.close(); } catch {}
+  try { tune().postMessage(what); } catch {}
 }
 export function onChange(fn) {
-  const c = new BroadcastChannel('tabshelf');
-  c.onmessage = (e) => fn(e.data);
+  tune().addEventListener('message', (e) => fn(e.data));
 }

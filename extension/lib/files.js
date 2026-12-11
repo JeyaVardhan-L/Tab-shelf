@@ -39,7 +39,7 @@ export function aiFile(items, { title = 'Shelf (tabs I stored)', privateSites, n
     if (i.category) out += `  category: ${line(i.category, 60)}\n`;
     if (i.note) out += `  my note: ${line(i.note, 300)}\n`;
     if (i.saveCount > 1) out += `  stored: ${i.saveCount} times\n`;
-    if (i.buried) out += '  put away in the Graveyard\n';
+    if (i.buried) out += '  archived\n';
   }
   return { text: out, count: safe.length, hidden };
 }
@@ -53,7 +53,7 @@ const stamp = (t) => (t && isFinite(t) ? `${dayOf(t)} ${new Date(t).toTimeString
 
 export function csvFile(items) {
   const rows = [['Title', 'Site', 'Link', 'About', 'Category', 'Note', 'First stored', 'Last stored', 'Times stored', 'Where'],
-    ...items.map((i) => [i.title, i.host, i.url, i.aiSummary || i.about, i.category, i.note, stamp(i.firstSaved), stamp(i.lastSaved), i.saveCount, i.buried ? 'Graveyard' : 'Shelf'])];
+    ...items.map((i) => [i.title, i.host, i.url, i.aiSummary || i.about, i.category, i.note, stamp(i.firstSaved), stamp(i.lastSaved), i.saveCount, i.buried ? 'Archived' : 'Shelf'])];
   return '\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }
 

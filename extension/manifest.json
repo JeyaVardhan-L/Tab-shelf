@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Tab Shelf",
-  "version": "1.4.0",
-  "description": "Store tabs on a shelf by date without repeats, keep the websites you care about, and carry your windows to another computer.",
+  "version": "1.5.0",
+  "description": "Store tabs on a shelf by date without repeats, find them again in seconds, and carry your windows to another computer.",
   "minimum_chrome_version": "120",
   "incognito": "not_allowed",
   "icons": {
@@ -35,10 +35,8 @@
     "bookmarks",
     "tabGroups",
     "alarms",
-    "notifications"
-  ],
-  "host_permissions": [
-    "<all_urls>"
+    "notifications",
+    "idle"
   ],
   "commands": {
     "_execute_action": {
@@ -61,5 +59,8 @@
   },
   "omnibox": {
     "keyword": "ts"
-  }
+  },
+  "optional_host_permissions": [
+    "<all_urls>"
+  ]
 }
