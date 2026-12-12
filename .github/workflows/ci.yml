@@ -18,3 +18,23 @@ jobs:
         run: for f in extension/*.js extension/lib/*.js; do node --input-type=module --check < "$f"; done
       - name: Validate manifest.json
         run: node -e "const fs = require('fs'); JSON.parse(fs.readFileSync('extension/manifest.json', 'utf8'));"
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save --no-package-lock playwright-core@1
+          npx playwright-core install --with-deps chromium
+      - name: Run browser checks
+        run: node tests/e2e/run.mjs
+      - name: Keep screenshots when something fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-screenshots
+          path: tests/e2e/out/

@@ -37,6 +37,7 @@ async function load() {
   for (const i of items) i.find = [i.title, i.host, i.url, i.about, i.aiSummary, i.note, i.category, i.snippet].join(' ').toLowerCase();
   const alive = new Set(items.map((i) => i.key));
   for (const k of picked) if (!alive.has(k)) picked.delete(k);
+  canUndo();
   await look();
   render(true);
 }
@@ -79,7 +80,18 @@ chrome.tabs.onRemoved.addListener(recheck);
 async function undo() {
   const r = await send({ type: 'undo' });
   toast(r.reopened ? `${plural(r.reopened, 'tab')} reopened.` : 'Undone.');
+  await canUndo();
 }
+
+// Undo is greyed out when there is nothing to take back.
+async function canUndo() {
+  const b = document.querySelector('[data-act="undo"]');
+  if (!b) return;
+  const u = await kvGet('undo').catch(() => null);
+  b.disabled = !u;
+  b.title = u ? 'Takes back the last store or the last tabs closed' : 'Nothing to undo';
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) canUndo(); });
 
 // ---------- Drawing ----------
 
@@ -90,7 +102,7 @@ function drawSub() {
   const list = onShelf();
   const now = list.filter((i) => live.has(i.key)).length;
   const today = dayOf(Date.now());
-  sub.textContent = filter === 'archived' ? 'Archived pages stay searchable here. Restore one to put it back on the Shelf.'
+  sub.textContent = filter === 'archived' ? 'Archived pages stay searchable here. Move one back to put it on the Shelf again.'
     : list.length ? [plural(list.length, 'page'), `${list.filter((i) => dayOf(i.lastSaved) === today).length} stored today`, now ? `${now} open now` : ''].filter(Boolean).join(' · ')
     : 'Nothing stored yet';
 }
@@ -291,7 +303,7 @@ function cardMenu(btn, i) {
     { icon: 'link', label: 'Copy link', run: () => attempt(copyLinks)([i]) },
     { icon: 'edit', label: 'Edit note and category', run: () => editBox(i) },
     '-',
-    i.buried ? { icon: 'shelf', label: 'Restore to Shelf', run: () => unarchive([i]) } : { icon: 'archive', label: 'Archive', run: () => archive([i]) },
+    i.buried ? { icon: 'shelf', label: 'Move back to Shelf', run: () => unarchive([i]) } : { icon: 'archive', label: 'Archive', run: () => archive([i]) },
     { icon: 'trash', label: 'Delete', bad: true, run: () => remove([i]) }
   ]);
 }
@@ -311,7 +323,7 @@ function drawBar() {
     h('button', { class: 'btn', onclick: () => fileBox(chosen(), 'the selected pages') }, 'Export'),
     h('button', { class: 'btn', onclick: () => attempt(copyLinks)(chosen()) }, 'Copy links'),
     here.length ? h('button', { class: 'btn', onclick: () => archive(here) }, 'Archive') : null,
-    away.length ? h('button', { class: 'btn', onclick: () => unarchive(away) }, 'Restore to Shelf') : null,
+    away.length ? h('button', { class: 'btn', onclick: () => unarchive(away) }, 'Move back to Shelf') : null,
     h('button', { class: 'btn bad', onclick: () => remove(chosen()) }, 'Delete'),
     h('span', { class: 'sep' }),
     h('button', { class: 'btn plain', onclick: () => { shown.forEach((i) => picked.add(i.key)); render(true); } }, 'Select all'),

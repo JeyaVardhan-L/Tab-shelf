@@ -71,15 +71,27 @@ export async function send(msg) {
 }
 
 let toastTimer;
+// One quiet, always-present live region, so screen readers hear every message.
+let voice;
+export function speak(text) {
+  if (!voice) { voice = h('div', { class: 'sr-only', role: 'status', 'aria-live': 'polite' }); document.body.append(voice); }
+  voice.textContent = '';
+  setTimeout(() => { voice.textContent = text; }, 60);
+}
 export function toast(text, action) {
   document.querySelector('.toast')?.remove();
-  const el = h('div', { class: 'toast', role: 'status', popover: 'manual' }, h('span', {}, text),
+  const el = h('div', { class: 'toast', popover: 'manual' }, h('span', {}, text),
     action && h('button', { onclick: () => { el.remove(); action.run(); } }, action.label));
   // In the top layer, above any dialog, and still there after the dialog closes.
   document.body.append(el);
   el.showPopover?.();
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.remove(), action ? 9000 : 4500);
+  speak(action ? `${text} ${action.label} is available.` : text);
+  // It waits while the pointer or keyboard is on it, so Undo can still be reached.
+  const later = () => { clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), action ? 9000 : 4500); };
+  const hold = () => clearTimeout(toastTimer);
+  el.addEventListener('pointerenter', hold); el.addEventListener('focusin', hold);
+  el.addEventListener('pointerleave', later); el.addEventListener('focusout', later);
+  later();
 }
 export const attempt = (fn) => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message || String(e)); } };
 export const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
@@ -106,13 +118,24 @@ export function menu(anchor, entries) {
   const el = h('div', { class: 'menu', popover: 'auto', role: 'menu' }, entries.filter(Boolean).map((e) => e === '-' ? h('hr') :
     h('button', { role: 'menuitem', class: e.bad ? 'bad' : '', onclick: () => { el.hidePopover(); e.run(); } }, glyph(e.icon), e.label)));
   (anchor.closest('dialog') || document.body).append(el);
-  el.addEventListener('toggle', (e) => { if (e.newState === 'closed') { el.remove(); window.dispatchEvent(new Event('dialog-closed')); } });
+  anchor.setAttribute('aria-haspopup', 'menu');
+  anchor.setAttribute('aria-expanded', 'true');
+  el.addEventListener('toggle', (e) => {
+    if (e.newState !== 'closed') return;
+    anchor.setAttribute('aria-expanded', 'false');
+    // Back to the button that opened it, unless the choice moved focus somewhere on purpose.
+    const lost = !document.activeElement || document.activeElement === document.body || el.contains(document.activeElement);
+    el.remove();
+    if (lost && anchor.isConnected) anchor.focus();
+    window.dispatchEvent(new Event('dialog-closed'));
+  });
   el.addEventListener('keydown', (e) => {
-    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-    e.preventDefault();
     const all = [...el.querySelectorAll('button')];
-    const i = all.indexOf(document.activeElement) + (e.key === 'ArrowDown' ? 1 : -1);
-    all[(i + all.length) % all.length].focus();
+    const at = all.indexOf(document.activeElement);
+    const to = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: all.length - 1 }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    all[(to + all.length) % all.length].focus();
   });
   el.showPopover();
   const a = anchor.getBoundingClientRect();

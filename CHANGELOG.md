@@ -4,6 +4,27 @@ All notable changes to Tab Shelf will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.5.2] - 2026-12-12
+
+### Changed
+- Tab Shelf now has a fixed extension ID (phpikeknlpakghlpmodgpbpfgliecmnb), the same in any folder and on any computer. Moving from an older copy takes one backup and restore.
+- Faint text is brighter, so it passes the WCAG AA contrast level on every background.
+- Taking a page out of Archived is now called "Move back to Shelf", so "Restore" only means restoring a backup.
+- The toolbar right-click menu says "Show archived pages", like everywhere else.
+
+### Fixed
+- Undo on the Shelf is greyed out when there is nothing to undo.
+
+### Accessibility
+- Screen readers now hear every message and toast, through one live region that is always on the page.
+- A message with Undo stays while the pointer or keyboard focus is on it.
+- Menus say when they are open, support Home and End, and give focus back to their button when they close.
+- Search boxes show a clearer focus ring.
+- The system "reduce motion" setting now turns off animations, whatever the app's own motion setting is.
+
+### Developer
+- GitHub Actions now runs the browser checks in Chromium on every push, and keeps the screenshots when one fails.
+
 ## [1.5.1] - 2026-12-12
 
 ### Fixed

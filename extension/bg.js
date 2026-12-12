@@ -455,7 +455,7 @@ async function setUp() {
   await chrome.alarms.create('autosnap', { delayInMinutes: 1, periodInMinutes: 1 });
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: 'shelf', title: 'Open Shelf', contexts: ['action'] });
-  chrome.contextMenus.create({ id: 'archived', title: 'Open archived pages', contexts: ['action'] });
+  chrome.contextMenus.create({ id: 'archived', title: 'Show archived pages', contexts: ['action'] });
   chrome.contextMenus.create({ id: 'store-page', title: 'Store this page on the Shelf', contexts: ['page'], documentUrlPatterns: ['http://*/*', 'https://*/*'] });
   chrome.contextMenus.create({ id: 'store-link', title: 'Store this link on the Shelf', contexts: ['link'], targetUrlPatterns: ['http://*/*', 'https://*/*'] });
 }

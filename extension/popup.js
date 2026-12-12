@@ -1,4 +1,4 @@
-import { h, glyph, icon, tile, send, plural, segmented, wordsOf, settle, dayName, clock, pref, menu, confirmBox } from './lib/ui.js';
+import { h, speak, glyph, icon, tile, send, plural, segmented, wordsOf, settle, dayName, clock, pref, menu, confirmBox } from './lib/ui.js';
 import { settings, saveSettings, kvGet, all } from './lib/db.js';
 import { isSavable, pageKey } from './lib/url.js';
 import { dayOf } from './lib/files.js';
@@ -23,7 +23,8 @@ const picked = new Set();
 const say = h('div', { class: 'pad', hidden: true });
 const tell = (text, { bad, actions = [] } = {}) => {
   say.hidden = false;
-  say.replaceChildren(h('div', { class: 'say' + (bad ? ' bad' : ''), role: 'status' }, h('span', {}, text),
+  speak(text);
+  say.replaceChildren(h('div', { class: 'say' + (bad ? ' bad' : '') }, h('span', {}, text),
     actions.length ? h('span', { class: 'two-acts' }, actions.map((a) => h('button', { onclick: a.run }, a.label))) : null));
 };
 
@@ -281,7 +282,8 @@ const u = await kvGet('undo');
 if (away.snap) {
   const s = away.snap;
   say.hidden = false;
-  say.replaceChildren(h('div', { class: 'say away', role: 'status' },
+  speak(`Continue from ${s.device}?`);
+  say.replaceChildren(h('div', { class: 'say away' },
     h('span', {}, h('b', {}, `Continue from ${s.device}`), h('small', {}, away.text)),
     h('span', { class: 'two-acts' },
       h('button', { onclick: () => run(async () => { tell(`Opening ${plural(s.tabs, 'tab')}…`); await send({ type: 'openSnap', id: s.id, tidy: true }); window.close(); }) }, 'Open'),

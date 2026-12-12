@@ -24,7 +24,8 @@ const site = `http://127.0.0.1:${server.address().port}`;
 
 const profile = join(os.tmpdir(), 'tabshelf-e2e-' + Date.now());
 const ctx = await chromium.launchPersistentContext(profile, {
-  executablePath: process.env.CHROMIUM || undefined, headless: true,
+  // Without CHROMIUM set, the full Chromium build Playwright installs; its lighter headless shell cannot load extensions.
+  ...(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : { channel: 'chromium' }), headless: true,
   args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, '--headless=new'], viewport: { width: 1280, height: 860 }
 });
 let sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent('serviceworker');
@@ -48,6 +49,14 @@ try {
   ok(await welcome.locator('#backup button:has-text("Back up now")').count() === 1, 'settings has Back up now');
   ok(await welcome.locator('#backup button:has-text("Restore from a file")').count() === 1, 'settings has Restore');
   await welcome.screenshot({ path: join(out, 'settings.png'), fullPage: true });
+
+  // Nothing stored yet, so there is nothing to undo.
+  const blank = watch(await ctx.newPage(), 'blank shelf');
+  await blank.goto(page('shelf.html'));
+  await blank.waitForSelector('[data-act="undo"]');
+  await wait(300);
+  ok(await blank.locator('[data-act="undo"]').isDisabled(), 'Undo is greyed out with nothing to undo');
+  await blank.close();
 
   // Some tabs to store, in this window.
   for (const n of ['alpha', 'beta', 'gamma', 'beta']) { const p = await ctx.newPage(); await p.goto(`${site}/${n}`); }
@@ -73,6 +82,8 @@ try {
   if (await box.isChecked()) await box.uncheck();
   await popup.click('.split .btn:has-text("All windows")');
   await popup.waitForSelector('.say:has-text("on the Shelf")', { timeout: 15000 });
+  await wait(200);
+  ok(/on the Shelf/.test(await popup.locator('.sr-only[role=status]').textContent()), 'screen readers hear the store message');
   ok(await popup.locator('.say button:has-text("Open Shelf")').count() === 1, 'store message offers Open Shelf');
   ok(!(await popup.locator('.btn.main.big').first().isDisabled()), 'popup is usable after storing');
   await popup.click('.seg button:has-text("Find")');
@@ -87,6 +98,17 @@ try {
   await shelf.waitForSelector('.card');
   ok(await shelf.locator('.card').count() === 3, 'shelf shows three pages, repeat merged');
   ok(await shelf.locator('.side a[href="graveyard.html"]').count() === 0, 'no Graveyard link');
+  ok(!(await shelf.locator('[data-act="undo"]').isDisabled()), 'Undo is ready after a store');
+
+  // A menu closed with Escape hands focus back to its button, and says it is open while open.
+  const more = shelf.locator('.card').first().locator('button[aria-label^="More for"]');
+  await shelf.locator('.card').first().hover();
+  await more.click();
+  ok(await more.getAttribute('aria-expanded') === 'true', 'menu button says its menu is open');
+  await shelf.keyboard.press('End');
+  await shelf.keyboard.press('Escape');
+  await wait(200);
+  ok(await more.evaluate((b) => b === document.activeElement && b.getAttribute('aria-expanded') === 'false'), 'Escape returns focus to the menu button');
   await shelf.mouse.move(700, 500);
   await shelf.screenshot({ path: join(out, 'shelf.png') });
 
@@ -101,7 +123,7 @@ try {
   ok(await shelf.locator('.card').count() === 1 && /#archived$/.test(shelf.url()), 'Archived filter shows it');
   await shelf.locator('.card').first().hover();
   await shelf.locator('.card').first().locator('button[aria-label^="More for"]').click();
-  await shelf.click('.menu button:has-text("Restore to Shelf")');
+  await shelf.click('.menu button:has-text("Move back to Shelf")');
   await wait(500);
   await shelf.click('.pickcat:has-text("Everything")');
   await wait(300);
