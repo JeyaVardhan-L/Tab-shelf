@@ -2,6 +2,7 @@
   "manifest_version": 3,
   "name": "Tab Shelf",
   "version": "1.5.1",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAo10pok934cNFUm5zmQOi77UmCYJxC0bYdmyKC2EvpWzcbmhvZXFkD2kFUCXTpZ8k8Gas0Yq9Hp8DO85QCiVSVOcTmNTis/nA4la1H0/AoLE1jfpEoJuK5gqyk1gEQlzEl0QX8sQGyfQRbW8rtCTtUiLi4h+FNb5jC0fVdhRGlRAHw7DhYqBXlgFAu9NRF2gl49SeRqXgKJquZu0uv/Ia5fd6zTOD5EJcEwoWTT6JhQXxjYckCnscH6C5r3a2Rk8s7qjXZ/vz/uOu4Po2ERZstMjaQQ+dDjONDSL10HLOuOKNtQRhOqcZmO5SZFKOFleyDSEXjuiuAbAi2PGcP/523QIDAQAB",
   "description": "Store tabs on a shelf by date without repeats, find them again in seconds, and carry your windows to another computer.",
   "minimum_chrome_version": "120",
   "incognito": "not_allowed",
