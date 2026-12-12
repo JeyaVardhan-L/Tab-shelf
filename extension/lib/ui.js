@@ -73,9 +73,11 @@ export async function send(msg) {
 let toastTimer;
 export function toast(text, action) {
   document.querySelector('.toast')?.remove();
-  const el = h('div', { class: 'toast', role: 'status' }, h('span', {}, text),
+  const el = h('div', { class: 'toast', role: 'status', popover: 'manual' }, h('span', {}, text),
     action && h('button', { onclick: () => { el.remove(); action.run(); } }, action.label));
-  (document.querySelector('dialog[open]') || document.body).append(el);
+  // In the top layer, above any dialog, and still there after the dialog closes.
+  document.body.append(el);
+  el.showPopover?.();
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.remove(), action ? 9000 : 4500);
 }

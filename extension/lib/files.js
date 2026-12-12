@@ -57,7 +57,8 @@ export function csvFile(items) {
   return '\ufeff' + rows.map((r) => r.map(cell).join(',')).join('\r\n');
 }
 
-export const backupFile = (shelf) => JSON.stringify({ app: 'tab-shelf', version: 2, made: Date.now(), shelf });
+// Version 3 also carries settings (without the AI key) and this computer's name.
+export const backupFile = (shelf, extra = {}) => JSON.stringify({ app: 'tab-shelf', version: 3, made: Date.now(), shelf, ...extra });
 
 const str = (v, n) => (typeof v === 'string' ? v.slice(0, n) : '');
 const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
@@ -72,7 +73,8 @@ export function readBackup(text) {
     firstSaved: num(i.firstSaved, made), lastSaved: num(i.lastSaved, made), saveCount: Math.max(1, num(i.saveCount, 1)), lastOpened: num(i.lastOpened),
     batch: str(i.batch, 20) || 'restored', win: num(i.win, 1), wins: num(i.wins, 1), order: num(i.order)
   }));
-  return { shelf };
+  const settings = d.settings && typeof d.settings === 'object' && !Array.isArray(d.settings) ? d.settings : null;
+  return { shelf, settings, device: str(d.device, 40) };
 }
 
 // Newer wins, but nothing you wrote yourself is lost.

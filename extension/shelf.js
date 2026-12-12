@@ -414,7 +414,11 @@ const unarchive = attempt(async (list) => {
   toast(`${plural(list.length, 'page')} back on the Shelf.`, { label: 'Undo', run: attempt(() => edit(keys, { buried: Date.now() })) });
 });
 
-const remove = attempt(async (list) => {
+// Deleting several at once goes through a question first; Undo alone is too easy to miss.
+const remove = (list) => (list.length > 1
+  ? confirmBox(`Delete ${plural(list.length, 'page')}?`, 'They are removed from the Shelf and from Archived. You can undo this for a few seconds afterwards, or restore a backup.', 'Delete', () => removeNow(list), true)
+  : removeNow(list));
+const removeNow = attempt(async (list) => {
   await leave(elsOf(list));
   const back = new Map(list.map(({ find: _, ...i }) => [i.key, i]));
   await change('shelf', [...back.keys()], () => null);
@@ -541,4 +545,6 @@ document.addEventListener('keydown', (e) => {
 });
 await load();
 
-weekly().catch((e) => toast(`The weekly backup could not be saved: ${e.message}`));
+await weekly();
+const failed = await kvGet('backupError');
+if (failed) toast(`Your weekly backup could not be saved: ${failed.message}`, { label: 'Fix in Settings', run: () => { location.href = 'settings.html#backup'; } });

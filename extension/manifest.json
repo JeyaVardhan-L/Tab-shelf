@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Tab Shelf",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Store tabs on a shelf by date without repeats, find them again in seconds, and carry your windows to another computer.",
   "minimum_chrome_version": "120",
   "incognito": "not_allowed",

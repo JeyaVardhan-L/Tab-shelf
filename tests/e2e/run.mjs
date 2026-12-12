@@ -128,6 +128,56 @@ try {
   await shelf.waitForSelector('.card');
   ok(await shelf.locator('.card').count() === 1, 'shelf search from address');
 
+  // Deleting many pages asks first.
+  await shelf.goto(page('shelf.html'));
+  await shelf.waitForSelector('.card');
+  await shelf.locator('main').click({ position: { x: 5, y: 5 } });
+  await shelf.keyboard.press('Control+a');
+  await shelf.keyboard.press('Delete');
+  await wait(300);
+  ok(await shelf.locator('dialog:has-text("Delete 3 pages?")').count() === 1, 'deleting many pages asks first');
+  await shelf.click('dialog button:has-text("Cancel")');
+  ok(await shelf.locator('.card').count() === 3, 'cancel keeps the pages');
+  await shelf.keyboard.press('Escape');
+
+  // Backups carry settings and the computer name, never the AI key.
+  const text = await shelf.evaluate(async () => {
+    const { saveSettings } = await import('./lib/db.js');
+    await saveSettings({ ai: { key: 'test-key-not-real' } });
+    return (await import('./lib/backup.js')).backupText();
+  });
+  const data = JSON.parse(text);
+  ok(data.version === 3 && data.shelf.length === 3 && data.settings && data.device, 'backup has pages, settings and computer name');
+  ok(!text.includes('test-key-not-real'), 'backup leaves the AI key out');
+
+  // A message outlives the dialog it came from.
+  await shelf.click('.hero .acts button:has-text("Export")');
+  await shelf.click('dialog .choice:has-text("Spreadsheet") button');
+  await wait(300);
+  ok(await shelf.locator('dialog[open]').count() === 0 && await shelf.locator('.toast:has-text("Spreadsheet saved")').isVisible(), 'toast stays after its dialog closes');
+
+  // Not now keeps that computer quiet, even when its auto snap is rewritten.
+  const fake = async (made) => sw.evaluate(async (made) => {
+    const [root] = (await chrome.bookmarks.search({ title: 'Tab Shelf snaps' })).filter((n) => !n.url);
+    for (const old of (await chrome.bookmarks.getChildren(root.id)).filter((n) => n.title === 'Auto · Other PC')) await chrome.bookmarks.removeTree(old.id);
+    const s = await chrome.bookmarks.create({ parentId: root.id, title: 'Auto · Other PC' });
+    const w = await chrome.bookmarks.create({ parentId: s.id, title: 'Window 1' });
+    await chrome.bookmarks.create({ parentId: w.id, title: 'Far page', url: 'https://example.com/far' });
+    return s.id;
+  }, made);
+  await fake();
+  const p2 = watch(await ctx.newPage(), 'popup2');
+  await p2.goto(page('popup.html'));
+  await p2.waitForSelector('.say.away', { timeout: 5000 });
+  ok(/Continue from Other PC/.test(await p2.locator('.say.away').textContent()), 'another computer is offered');
+  await p2.click('.say.away button:has-text("Not now")');
+  await wait(300);
+  await fake();
+  await p2.reload();
+  await p2.waitForSelector('.btn.main.big');
+  await wait(600);
+  ok(await p2.locator('.say.away').count() === 0, 'Not now still holds after that computer snaps again');
+
   ok(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
 } catch (e) {
   failed++;

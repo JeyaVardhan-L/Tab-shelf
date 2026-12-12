@@ -131,7 +131,9 @@ async function undo() {
   await change('shelf', [...old.keys()], (cur, key) => {
     if (!cur || cur.batch !== u.batch) return undefined;
     const o = old.get(key);
-    return o ? { ...o, note: cur.note, category: cur.category, aiSummary: cur.aiSummary, fav: cur.fav } : null;
+    if (o) return { ...o, note: cur.note, category: cur.category, aiSummary: cur.aiSummary, fav: cur.fav };
+    // A new page you already wrote on stays; only the store itself is undone.
+    return cur.note || cur.category || cur.fav ? undefined : null;
   });
   // Windows that still exist get their tabs back in place, the rest are rebuilt.
   const groups = new Map();
@@ -139,7 +141,9 @@ async function undo() {
   for (const [windowId, list] of groups) {
     list.sort((a, b) => a.index - b.index);
     const alive = await chrome.windows.get(windowId).catch(() => null);
-    await openTabs({ urls: list.map((c) => c.url), pinned: list.map((c) => c.pinned), windowId: alive ? windowId : undefined, newWindow: !alive, asleep: list.length > 5, many: true, quiet: true });
+    const r = await openTabs({ urls: list.map((c) => c.url), pinned: list.map((c) => c.pinned), windowId: alive ? windowId : undefined, newWindow: !alive, asleep: list.length > 5, many: true, quiet: true });
+    // Back where they were, left to right.
+    if (alive && r.ok) for (const [n, id] of r.ids.entries()) if (id !== null) await chrome.tabs.move(id, { index: list[n].index }).catch(() => {});
   }
   announce('shelf');
   return { ok: true, reopened: u.closed.length };
@@ -314,12 +318,20 @@ async function elsewhere() {
   const t = await since();
   const done = (await kvGet('handled')) || [];
   const fresh = Date.now() - 14 * 864e5;
-  const s = (await snaps.list()).find((x) => x.device && x.device !== name && x.tabs && x.made > t && x.made > fresh && !done.includes(x.id));
+  // A computer you answered is quiet for the rest of this Chrome session: its auto snap is rewritten
+  // every few minutes with a new id, and asking again each time would be nagging.
+  const { quiet = {} } = await chrome.storage.session.get('quiet');
+  const s = (await snaps.list()).find((x) => x.device && x.device !== name && x.tabs && x.made > t && x.made > fresh && !done.includes(x.id) && !quiet[x.device]);
   return s || null;
 }
 async function handled(id) {
   const done = (await kvGet('handled')) || [];
   await kvSet('handled', [id, ...done.filter((x) => x !== id)].slice(0, 50));
+  const s = (await snaps.list()).find((x) => x.id === id);
+  if (s?.device) {
+    const { quiet = {} } = await chrome.storage.session.get('quiet');
+    await chrome.storage.session.set({ quiet: { ...quiet, [s.device]: Date.now() } });
+  }
   chrome.notifications?.clear(OFFER);
 }
 const offerText = (s) => `${s.windows} window${s.windows === 1 ? '' : 's'}, ${s.tabs} tab${s.tabs === 1 ? '' : 's'} · snapped ${new Date(s.made).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`;
@@ -368,6 +380,8 @@ async function openSnap({ id, replace, tidy }) {
 // unless the computer goes idle or locks: then it snaps straight away, so the latest tabs travel.
 const STILL = 2 * 60000, GAP = 10 * 60000;
 const touched = () => chrome.storage.session.set({ touched: Date.now() });
+// When Chrome starts it is still reopening tabs, so the clock starts then, not at zero.
+chrome.storage.session.get('touched').then(({ touched: t }) => { if (t === undefined) touched(); });
 async function autoSnap(now) {
   if (!(await settings()).autoSnap) return;
   if (!now) {

@@ -1,5 +1,5 @@
 import { h, glyph, toast, attempt, plural, segmented, pref, frame, confirmBox, send, dialog } from './lib/ui.js';
-import { settings, saveSettings, count, clear } from './lib/db.js';
+import { settings, saveSettings, count, clear, kvGet } from './lib/db.js';
 import { palette } from './lib/palette.js';
 import { PROVIDERS, listModels, test, endpoint } from './lib/ai.js';
 import { backup, restore } from './lib/backup.js';
@@ -82,6 +82,13 @@ const tryIt = work('Testing…', async () => {
   status.textContent = 'It works. "Sort automatically" is now under Organise on the Shelf.';
 });
 
+async function backupState() {
+  const last = await kvGet('lastBackup');
+  const err = await kvGet('backupError');
+  const when = (t) => new Date(t).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return h('p', { class: 'hint' + (err ? ' bad-text' : '') }, err ? `The last backup failed (${when(err.time)}): ${err.message}. Press "Back up now".` : last ? `Last backup: ${when(last)}.` : 'No backup yet.');
+}
+
 // ---------- Old history copy ----------
 // Earlier versions copied Chrome's history here. Nothing uses it now; this panel shows only while a copy is left.
 
@@ -141,7 +148,8 @@ main.append(...[
   snapPanel,
   section('backup', 'Backup and restore',
     h('p', { class: 'hint' }, 'Your Shelf lives only in this Chrome profile. Removing the extension deletes it, so keep a backup.'),
-    check('weeklyBackup', 'Save a backup every week', 'Goes to Downloads, in "TabShelf backups". Each one replaces last week’s.'),
+    check('weeklyBackup', 'Save a backup every week', 'Goes to Downloads, in "TabShelf backups", as a new file named by date. Settings come along too, except your AI key.'),
+    await backupState(),
     h('div', { class: 'end' },
       h('button', { class: 'btn', onclick: attempt(async () => { await restore(); }) }, 'Restore from a file'),
       h('button', { class: 'btn main', onclick: attempt(async () => { await backup(false); toast('Backup saved to Downloads.'); }) }, glyph('down'), 'Back up now'))),
