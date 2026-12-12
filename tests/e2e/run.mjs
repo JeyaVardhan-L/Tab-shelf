@@ -174,8 +174,9 @@ try {
   await wait(300);
   await fake();
   await p2.reload();
-  await p2.waitForSelector('.btn.main.big');
-  await wait(600);
+  // The popup reopens on whichever mode was used last, so wait for something every mode shows.
+  await p2.waitForSelector('footer button');
+  await wait(1000);
   ok(await p2.locator('.say.away').count() === 0, 'Not now still holds after that computer snaps again');
 
   ok(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
