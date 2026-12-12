@@ -80,6 +80,8 @@ tests/
 ```sh
 node --test tests/unit/*.test.mjs
 node tests/e2e/run.mjs        # needs playwright-core and a Chromium
+node tools/pack.mjs           # store upload: dist/tab-shelf-<version>.zip
+node tools/store-shots.mjs    # store pictures in docs/store/
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for what changed in each version.
